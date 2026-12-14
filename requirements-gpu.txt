@@ -1,0 +1,6 @@
+vllm
+peft
+trl
+bitsandbytes
+accelerate
+gradio
