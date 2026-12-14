@@ -1,6 +1,6 @@
 import json
 
-from tenanttune.data.format import load_jsonl, split, validate_examples, write_jsonl
+from tenanttune.data.format import load_jsonl, split, stratified_sample, validate_examples, write_jsonl
 
 
 def test_validate_catches_problems():
@@ -35,3 +35,12 @@ def test_jsonl_roundtrip_unicode(tmp_path):
     write_jsonl(path, rows)
     assert load_jsonl(path) == rows
     assert "लाल कुर्ता" in path.read_text(encoding="utf-8")
+
+
+def test_stratified_sample_keeps_every_label():
+    rows = [{"input": f"common {i}", "output": "common"} for i in range(200)]
+    rows += [{"input": f"medium {i}", "output": "medium"} for i in range(20)]
+    rows += [{"input": "rare 0", "output": "rare"}]
+    sample = stratified_sample(rows, 10)
+    assert len(sample) == 10
+    assert {r["output"] for r in sample} == {"common", "medium", "rare"}

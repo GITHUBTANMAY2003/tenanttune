@@ -1,5 +1,12 @@
 import json
 import random
+from collections import Counter
+from pathlib import Path
+
+from tenanttune.config import SEED
+
+TRAIN_SIZE = 3000
+TEST_SIZE = 500
 
 
 def load_jsonl(path) -> list[dict]:
@@ -56,3 +63,33 @@ def split(rows, test_size: int, seed: int = 42) -> tuple[list, list]:
     shuffled = list(rows)
     random.Random(seed).shuffle(shuffled)
     return shuffled[test_size:], shuffled[:test_size]
+
+
+def stratified_sample(rows: list[dict], size: int, seed: int = SEED) -> list[dict]:
+    rng = random.Random(seed)
+    shuffled = rng.sample(rows, len(rows))
+    totals = Counter(row["output"] for row in rows)
+    seen = Counter()
+    ranked = []
+    for row in shuffled:
+        label = row["output"]
+        ranked.append((seen[label] / totals[label], row))
+        seen[label] += 1
+    ranked.sort(key=lambda item: item[0])
+    sample = [row for _, row in ranked[:size]]
+    rng.shuffle(sample)
+    return sample
+
+
+def save_dataset(out: Path, train_rows: list[dict], test_rows: list[dict]) -> None:
+    train = stratified_sample(train_rows, TRAIN_SIZE)
+    test = random.Random(SEED).sample(test_rows, min(TEST_SIZE, len(test_rows)))
+    labels = sorted({row["output"] for row in train})
+    for name, rows in (("train", train), ("test", test)):
+        errors = validate_examples(rows, "classify", {"labels": labels})
+        if errors:
+            raise ValueError(f"{name} data is invalid:\n" + "\n".join(errors))
+    out.mkdir(parents=True, exist_ok=True)
+    write_jsonl(out / "train.jsonl", train)
+    write_jsonl(out / "test.jsonl", test)
+    print(f"labels: {len(labels)}, train: {len(train)}, test: {len(test)}")
