@@ -1,4 +1,5 @@
 workspace/
+workspace_bench/
 __pycache__/
 .venv/
 .pytest_cache/

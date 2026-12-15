@@ -550,7 +550,7 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
 
 **Interfaces:**
 - `start_vllm.sh` runs in the background with log `/kaggle/working/vllm.log`:
-  `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True vllm serve Qwen/Qwen2.5-1.5B-Instruct --dtype float16 --enable-lora --max-lora-rank 16 --max-loras 4 --max-cpu-loras 64 --max-model-len 1024 --gpu-memory-utilization 0.85 --host 127.0.0.1 --port 8000`
+  `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True vllm serve Qwen/Qwen2.5-1.5B-Instruct --dtype float16 --enable-lora --max-lora-rank 16 --max-loras 8 --max-cpu-loras 64 --max-model-len 1024 --gpu-memory-utilization 0.85 --host 127.0.0.1 --port 8000`
 - `start_gateway.sh` runs `python -m tenanttune.gateway.app` in the background, then calls `/admin/sync`
 - `serve_check.py` reads `demo_keys.json`, sends 3 real inputs per tenant + one wrong key + one tenant-switch attempt, prints one `PASS`/`FAIL` line per check
 
@@ -572,13 +572,17 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
 - Test: `tests/test_bench.py`
 
 **Interfaces:**
-- Consumes: `Registry`, `config.adapter_dir`
+- Consumes: `Registry`, `config.home`, `config.registry_path`
+- Benchmark workspace: a folder next to the real one, named `<TENANTTUNE_HOME>_bench` (on Kaggle `/kaggle/working/workspace_bench`), with its own `registry.db`, `adapters/` and `keys.json`. It is never synced to the Hugging Face repo. The real registry, `demo_keys.json` and adapters are only read. To serve the benchmark tenants, the gateway runs with `TENANTTUNE_HOME` set to this folder.
 - Produces:
-  - `remove_bench_tenants(registry) -> int` — deletes every tenant whose id starts with `bench_` and its adapter folder
-  - `make_bench_tenants(registry, n_total: int, sources=("bank_01", "shop_02", "legal_03")) -> dict[str, str]` — first calls `remove_bench_tenants`; creates `n_total - len(sources)` tenants `bench_001`, `bench_002`, …, round-robin over sources: same `task_type`/`task_config`, adapter folder copied, status `ready`, `metrics={"bench_copy_of": source}`; returns `{tenant_id: api_key}` for sources' keys (read from `demo_keys.json`) plus the new ones
-  - CLI: `python -m tenanttune.bench.tenants --n 10`
+  - `bench_home() -> Path` — the benchmark workspace folder
+  - `open_bench_registry(sources=SOURCES) -> Registry` — copies the real registry into the benchmark workspace and keeps only the source tenants; their adapter paths still point to the real adapters
+  - `remove_bench_tenants(registry) -> int` — deletes every tenant whose id is `bench_` plus a number and its adapter folder; returns how many were deleted
+  - `make_bench_tenants(registry, n_total: int, sources=("bank_01", "shop_02", "legal_03")) -> dict[str, str]` — first calls `remove_bench_tenants`; creates `n_total - len(sources)` tenants `bench_001`, `bench_002`, …, round-robin over sources: same `task_type`/`task_config`, adapter folder copied, status `ready`, `metrics={"bench_copy_of": source}`; returns `{tenant_id: api_key}` for sources' keys (read from the real `demo_keys.json`) plus the new ones; all sources are checked before anything is changed
+  - both functions raise `ValueError` for a registry inside the real workspace
+  - CLI: `python -m tenanttune.bench.tenants --n 10` makes the tenants and writes their keys to `keys.json` in the benchmark workspace; `--remove` deletes the whole benchmark workspace
 
-- [ ] **Step 1: Write the failing tests** — n_total=10 with 3 fake ready sources → 7 bench tenants, ids `bench_001..bench_007`, adapter folders exist, sources untouched; calling again with n_total=5 leaves exactly 2 bench tenants.
+- [ ] **Step 1: Write the failing tests** — n_total=10 with 3 fake ready sources → 7 bench tenants, ids `bench_001..bench_007`, adapter folders exist, sources untouched; calling again with n_total=5 leaves exactly 2 bench tenants; the real workspace is unchanged after making and removing; a registry inside the real workspace is refused.
 - [ ] **Step 2–4:** run → FAIL, implement, run → PASS
 - [ ] **Step 5: Commit** `git commit -m "benchmark tenants"`
 

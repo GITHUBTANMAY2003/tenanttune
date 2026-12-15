@@ -23,7 +23,7 @@ VLLM_ALLOW_RUNTIME_LORA_UPDATING=True nohup vllm serve Qwen/Qwen2.5-1.5B-Instruc
   --dtype float16 \
   --enable-lora \
   --max-lora-rank 16 \
-  --max-loras 4 \
+  --max-loras 8 \
   --max-cpu-loras 64 \
   --max-model-len 1024 \
   --gpu-memory-utilization 0.85 \
