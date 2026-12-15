@@ -10,6 +10,7 @@ import threading
 import time
 from collections import Counter
 
+import httpx
 import pytest
 import uvicorn
 
@@ -297,8 +298,24 @@ def test_run_load_test_with_gateway_down():
     assert result == {"p50_ms": None, "p95_ms": None, "rps": 0.0, "errors": 5}
 
 
+def test_timed_request_pauses_before_the_timer_starts(monkeypatch):
+    events = []
+    clock = iter([10.0, 10.5])
+
+    class Client:
+        def post(self, url, json, headers):
+            events.append("request")
+            return httpx.Response(200, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(load_test.time, "sleep", lambda seconds: events.append(("pause", seconds)))
+    monkeypatch.setattr(load_test.time, "perf_counter", lambda: events.append("timer") or next(clock))
+    assert load_test.timed_request(Client(), "http://gateway", "key", "hi") == 500
+    assert events == [("pause", 0.2), "timer", "request", "timer"]
+
+
 def test_adapter_swap_times_a_really_evicted_adapter(examples, serve, backend, monkeypatch):
     monkeypatch.setattr(load_test, "SWAP_ROUNDS", 3)
+    monkeypatch.setattr(load_test, "SETTLE_SECONDS", 0)
     url, keys, inputs = serve(10)
     cold, warm = load_test.measure_adapter_swap(url, keys, inputs)
     target, text, _ = backend.calls[0]

@@ -39,6 +39,7 @@ N_WARMUP = 20
 CONCURRENCY = 8
 MAX_LORAS = 8
 SWAP_ROUNDS = 10
+SETTLE_SECONDS = 0.2
 REQUEST_TIMEOUT = 120
 SYNC_TIMEOUT = 600
 STOP_SECONDS = 60
@@ -139,6 +140,7 @@ async def run_load_test(
 
 
 def timed_request(client: httpx.Client, gateway_url: str, key: str, text: str) -> float:
+    time.sleep(SETTLE_SECONDS)
     start = time.perf_counter()
     client.post(f"{gateway_url}/v1/predict", json={"input": text}, headers=auth(key)).raise_for_status()
     return (time.perf_counter() - start) * 1000
