@@ -501,7 +501,7 @@ def test_length_mismatch_raises(): ...
   - `class Backend(Protocol)`: `async def generate(self, messages: list[dict], adapter: str | None, max_tokens: int) -> str`; `async def load_adapter(self, name: str, path: str) -> None`
   - `FakeBackend` — `generate` returns `f"{adapter}|{messages[-1]['content']}"`; `load_adapter` records names in `self.loaded`
   - `create_app(registry: Registry, backend: Backend, admin_token: str) -> FastAPI` with:
-    - `POST /v1/predict` — header `Authorization: Bearer <key>`; body model `{"input": str}` with `extra="forbid"`, `min_length=1`, `max_length=MAX_INPUT_CHARS`; responses: `200 {"tenant_id", "output", "latency_ms"}`, `401` bad/missing key, `422` bad body, `503 {"detail": "tenant <id> is not ready (status: <status>)"}`
+    - `POST /v1/predict` — header `Authorization: Bearer <key>`; body model `{"input": str}` with `extra="forbid"`, `min_length=1`, `max_length=MAX_INPUT_CHARS`; responses: `200 {"tenant_id", "output", "latency_ms"}`, `401` bad/missing key, `422` bad body, `503 {"detail": "tenant <id> is not ready (status: <status>)"}`, `503 {"detail": "tenant <id> is not loaded yet"}` when the tenant is `ready` but no `/admin/sync` has loaded its adapter yet (the backend is not called)
     - `POST /admin/sync` — header `X-Admin-Token`; calls `load_adapter(t.tenant_id, t.adapter_path)` for every `ready` tenant not loaded yet; returns `{"loaded": [ids]}`
     - `GET /health` → `{"status": "ok"}`
   - adapter name used with the backend = `tenant_id`
@@ -510,6 +510,7 @@ def test_length_mismatch_raises(): ...
 
 ```python
 def test_predict_routes_to_own_adapter(client, keys):
+    sync(client)
     r = client.post("/v1/predict", json={"input": "hi"}, headers=auth(keys["bank_01"]))
     assert r.status_code == 200 and r.json()["output"] == "bank_01|hi"
 
@@ -518,6 +519,7 @@ def test_extra_fields_rejected(client, keys):
     r = client.post("/v1/predict", json={"input": "hi", "tenant_id": "shop_02"}, headers=auth(keys["bank_01"]))
     assert r.status_code == 422
 def test_not_ready_tenant_503(client, keys): ...      # tenant left in "trained" → 503 with the exact detail text
+def test_ready_but_not_loaded_tenant_503(client, keys, fake): ...   # no sync yet → 503 with the exact detail text, backend never called
 def test_empty_and_too_long_input_422(client, keys): ...
 def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong token 401; right token → fake.loaded == ready ids
 ```
@@ -634,6 +636,7 @@ def test_pick_tenants_skew():
 - Create: `README.md`, `docs/architecture.excalidraw` (+ exported PNG)
 
 - [ ] **Step 1:** README sections, in order: problem and why LoRA; architecture (diagram); demo GIF/video link; results (`summary.md` table, LoRA vs QLoRA table, `bench.png` + table, memory math); how to run (Mac tests, Kaggle notebook sections); design decisions (PEFT over Unsloth, vLLM multi-LoRA, SQLite, server-chosen adapter, 4-bit train / fp16 serve); limitations (copied bench adapters, synthetic shop data, single GPU, Kaggle start-up time); how it scales further (Postgres registry, object storage for adapters, several vLLM servers with each tenant pinned to one server, autoscaling on queue length).
+  Known limitation: a retrained tenant keeps serving its old adapter until vLLM and the gateway are restarted.
 - [ ] **Step 2:** Final Excalidraw architecture diagram drawn from the system as actually built.
 - [ ] **Step 3:** Fresh-machine check: clone the repo into a new folder, `pip install -r requirements.txt`, `pytest -q` → all pass; every number in the README traced to a file in `results/`.
 - [ ] **Step 4: Commit** `git commit -m "readme and architecture"`
