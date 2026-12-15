@@ -2,7 +2,7 @@
 
 **Goal:** A multi-tenant fine-tuning platform: one frozen Qwen2.5-1.5B-Instruct, one QLoRA-trained LoRA adapter per company, every company served from one T4 GPU with its own adapter, plus exact accuracy numbers and a 3 → 50 tenant scaling benchmark.
 
-**Architecture:** A training plane (onboard → data → QLoRA training → evaluation) writes adapters and tenant records to shared storage (Google Drive). A serving plane (FastAPI gateway → vLLM multi-LoRA) reads them: the gateway maps an API key to a tenant and asks vLLM to run the base model with that tenant's adapter. Nothing in the code is specific to the three demo companies; a company is a registry row + a dataset + an adapter.
+**Architecture:** A training plane (onboard → data → QLoRA training → evaluation) writes adapters and tenant records to shared storage (a workspace folder synced with a private Hugging Face dataset repo). A serving plane (FastAPI gateway → vLLM multi-LoRA) reads them: the gateway maps an API key to a tenant and asks vLLM to run the base model with that tenant's adapter. Nothing in the code is specific to the three demo companies; a company is a registry row + a dataset + an adapter.
 
 **Tech Stack:** Python ≥ 3.10, SQLite, Hugging Face `transformers` + `peft` + `trl` + `bitsandbytes` (training), `vllm` (evaluation and serving), FastAPI + httpx (gateway), Gradio (demo), pytest.
 
@@ -23,7 +23,7 @@
 
 - **Non-goals:** multiple GPUs, billing, user accounts, dashboards, auto-retraining, LLM-as-judge, external LLM APIs. README explains how these would work.
 - **Anti-goals:** code Tanmay can't explain, numbers that can't be reproduced, a demo that only works on a lucky run.
-- **Where things run:** Mac = write code + unit tests (no GPU libraries). Public GitHub repo = the code (Mac pushes, Colab clones/pulls). Colab T4 = every real run (data prep, onboarding, training, eval, serving, benchmark, demo). Google Drive (mounted in Colab) = workspace only: data, adapters, registry, results. Workspace files never go into git.
+- **Where things run:** Mac = write code + unit tests (no GPU libraries). Public GitHub repo = the code (Mac pushes, Kaggle clones/pulls). Kaggle T4 = every real run (data prep, onboarding, training, eval, serving, benchmark, demo). Private Hugging Face dataset repo `Tanmay010/tenanttune-workspace` = workspace only: data, adapters, registry, results; `scripts/sync_workspace.py` pulls it at the start of a Kaggle session and pushes it after runs. Workspace files never go into git.
 
 ## Global Constraints
 
@@ -32,9 +32,10 @@
 - QLoRA: 4-bit NF4, double quantization, compute dtype `float16` (T4 has no bfloat16).
 - Serving and evaluation dtype: `float16`. Generation: temperature `0`, `max_tokens=128`.
 - `MAX_SEQ_LEN = 1024` tokens; raw input text capped at `4000` characters at the gateway; LEDGAR clauses truncated to `1500` characters during data prep.
-- Workspace root comes from env var `TENANTTUNE_HOME` (default `./workspace`). On Colab: `/content/drive/MyDrive/tenanttune/workspace`.
-- Code reaches Colab only through the public GitHub repo `GITHUBTANMAY2003/tenanttune`, cloned to `/content/tenanttune`. `HF_TOKEN` lives in Colab Secrets and is never printed or committed.
-- Only Colab writes to the real `registry.db`. Mac tests always use temporary directories.
+- Workspace root comes from env var `TENANTTUNE_HOME` (default `./workspace`). On Kaggle: `/kaggle/working/workspace`, synced with the private Hugging Face dataset repo named in `TENANTTUNE_WORKSPACE_REPO` (`Tanmay010/tenanttune-workspace`).
+- Code reaches Kaggle only through the public GitHub repo `GITHUBTANMAY2003/tenanttune`, cloned to `/kaggle/working/tenanttune`. `HF_TOKEN` lives in Kaggle Secrets and is never printed or committed.
+- Kaggle installs come from `requirements-gpu.lock` and `requirements.txt`.
+- Only Kaggle writes to the real `registry.db`. Mac tests always use temporary directories.
 - `tenant_id` must match `^[a-z0-9_]{3,32}$` everywhere it is accepted (it is used in file paths).
 - The adapter used for a request is chosen by the server from the API key, never by the client.
 - API keys: format `tt_` + `secrets.token_urlsafe(24)`; only the SHA-256 hash is stored.
@@ -58,12 +59,11 @@
 ```
 tenanttune/                      # repo root (on the Mac)
 ├── requirements.txt             # Mac + tests: fastapi, uvicorn, httpx, pydantic, datasets, pandas, matplotlib, pytest
-├── requirements-gpu.txt         # Colab extras: vllm, peft, trl, bitsandbytes, accelerate, gradio
-├── requirements-gpu.lock        # exact versions frozen after Task 0.2
+├── requirements-gpu.lock        # Kaggle extras, exact versions: vllm, peft, trl, bitsandbytes, accelerate, gradio
 ├── Makefile                     # `make test`
-├── notebooks/colab_runner.ipynb # one section per phase; cells only call scripts/modules
+├── notebooks/kaggle_runner.ipynb # one section per phase; cells only call scripts/modules
 ├── scripts/
-│   ├── smoke_test.py            # Phase 0
+│   ├── sync_workspace.py        # pull / push the workspace repo
 │   ├── start_vllm.sh            # Phase 4
 │   ├── start_gateway.sh         # Phase 4
 │   └── serve_check.py           # Phase 4
@@ -96,14 +96,14 @@ tenanttune/                      # repo root (on the Mac)
 
 ---
 
-# Phase 0 — Setup & first inference
+# Phase 0 — Setup
 
-**You should be able to explain after this phase:** why training happens on Colab and not the Mac (8 GB unified memory), why Drive is the shared storage, what the base model gets wrong on our tasks before fine-tuning.
+**You should be able to explain after this phase:** why training happens on Kaggle and not the Mac (8 GB unified memory), why a private Hugging Face repo is the shared storage.
 
 ### Task 0.1: Project skeleton and config
 
 **Files:**
-- Create: `requirements.txt`, `requirements-gpu.txt`, `Makefile`, `.gitignore`, `tenanttune/__init__.py`, `tenanttune/config.py`
+- Create: `requirements.txt`, `Makefile`, `.gitignore`, `tenanttune/__init__.py`, `tenanttune/config.py`
 - Test: `tests/test_config.py`
 
 **Interfaces:**
@@ -137,21 +137,21 @@ def test_validate_tenant_id_rejects_bad_ids(bad):
 - [ ] **Step 4: Run** `pytest tests/test_config.py -v` → PASS
 - [ ] **Step 5: Commit** `git commit -m "project skeleton and config"`
 
-### Task 0.2: Colab runner and GPU smoke test
+### Task 0.2: Kaggle runner and workspace sync
 
 **Files:**
-- Create: `notebooks/colab_runner.ipynb`, `scripts/smoke_test.py`, `requirements-gpu.lock` (generated)
+- Create: `notebooks/kaggle_runner.ipynb`, `scripts/sync_workspace.py`, `requirements-gpu.lock`
 
 **Interfaces:**
-- Consumes: `config.BASE_MODEL`, `config.results_dir()`
-- Produces: notebook "Setup" section reused by every later phase; `results/phase0_baseline.json`
+- Consumes: `config.home()`, env vars `TENANTTUNE_WORKSPACE_REPO` and `HF_TOKEN`
+- Produces: notebook "Setup" section reused by every later phase; `python scripts/sync_workspace.py {pull,push}`, which syncs the whole `TENANTTUNE_HOME` folder with the private Hugging Face dataset repo
 
-- [ ] **Step 1: Notebook "Setup" section** — cells, in order: mount Drive; `git clone https://github.com/GITHUBTANMAY2003/tenanttune.git /content/tenanttune` (or `git pull` if it already exists); `%cd /content/tenanttune`; `%env TENANTTUNE_HOME=/content/drive/MyDrive/tenanttune/workspace`; read `HF_TOKEN` from Colab Secrets and log in to Hugging Face; install: `pip install vllm` first (it pins its own torch), then `pip install -r requirements-gpu.txt -r requirements.txt`; print `torch.cuda.get_device_name(0)`.
-- [ ] **Step 2: Write `scripts/smoke_test.py`** — loads `BASE_MODEL` with `transformers` in float16 on GPU, sends three hard-coded inputs with a plain instruction (one bank message, one Hinglish shop query, one contract clause), writes `{input, instruction, output}` × 3 to `results/phase0_baseline.json` and prints them.
-- [ ] **Step 3: On the Mac** commit and `git push`; **in Colab** open the notebook from GitHub (File → Open notebook → GitHub tab), run the Setup section, then `!python scripts/smoke_test.py`
-  Expected: device name contains `T4`; three outputs printed; `results/phase0_baseline.json` exists on Drive.
-- [ ] **Step 4: Freeze versions on Colab** — `!pip freeze | grep -iE "^(torch|transformers|peft|trl|bitsandbytes|accelerate|vllm|datasets|gradio)==" > requirements-gpu.lock`; copy the file back into the Mac repo.
-- [ ] **Step 5: Commit** `git commit -m "colab runner, smoke test, pinned gpu versions"`
+- [ ] **Step 1: Pin GPU versions** — `requirements-gpu.lock` holds the exact versions of torch, transformers, peft, trl, bitsandbytes, accelerate, vllm, datasets and gradio.
+- [ ] **Step 2: Write `scripts/sync_workspace.py`** — `pull` downloads the repo into `TENANTTUNE_HOME` and succeeds when the repo is still empty; `push` uploads the folder. The token is never printed. `pull` overwrites local files with the repo's version, so push after every run that changes the workspace; `push` does not delete files from the repo.
+- [ ] **Step 3: Notebook "Setup" section** — cells, in order: `git clone https://github.com/GITHUBTANMAY2003/tenanttune.git /kaggle/working/tenanttune` (or `git pull` if it already exists); `%cd /kaggle/working/tenanttune`; `%env TENANTTUNE_HOME=/kaggle/working/workspace`, `%env TENANTTUNE_WORKSPACE_REPO=Tanmay010/tenanttune-workspace` and `%env CUDA_VISIBLE_DEVICES=0` (Kaggle's T4 option has two GPUs, we use one); read `HF_TOKEN` from Kaggle Secrets into the environment; `pip install -q -r requirements-gpu.lock -r requirements.txt`; print `torch.cuda.get_device_name(0)`; `python scripts/sync_workspace.py pull`. The last notebook section, "Save workspace", runs `python scripts/sync_workspace.py push`.
+- [ ] **Step 4: On the Mac** commit and `git push`; **on Kaggle** import the notebook, turn on the T4 GPU and Internet, add the `HF_TOKEN` secret, run the Setup section
+  Expected: device name contains `T4`; the pull finishes without an error, also when the repo is empty.
+- [ ] **Step 5: Commit** `git commit -m "kaggle runner and workspace sync"`
 
 ---
 
@@ -279,7 +279,7 @@ def test_convert_ledgar_top_k_and_truncate():
 
 - [ ] **Step 2: Run** → FAIL
 - [ ] **Step 3: Implement** both modules (downloads only inside `main()`).
-- [ ] **Step 4: Run** → PASS; then on Colab: `!python -m tenanttune.data.prepare_bank --out /content/raw/bank_01` and `...prepare_legal --out /content/raw/legal_03`
+- [ ] **Step 4: Run** → PASS; then on Kaggle: `!python -m tenanttune.data.prepare_bank --out /kaggle/working/workspace/raw/bank_01` and `...prepare_legal --out /kaggle/working/workspace/raw/legal_03`
   Expected: bank prints `labels: 77, train: 3000, test: 500`; legal prints `labels: 10, train: 3000, test: 500` (if a top-10 class has too few test rows, the script prints the real test count — record it, do not pad).
 - [ ] **Step 5: Commit** `git commit -m "bank and legal data preparation"`
 
@@ -317,7 +317,7 @@ def test_passes_validation():
 
 - [ ] **Step 2: Run** → FAIL
 - [ ] **Step 3: Implement**
-- [ ] **Step 4: Run** → PASS; on Colab `!python -m tenanttune.data.shop_generator --out /content/raw/shop_02` → prints `train: 3000, test: 500`
+- [ ] **Step 4: Run** → PASS; on Kaggle `!python -m tenanttune.data.shop_generator --out /kaggle/working/workspace/raw/shop_02` → prints `train: 3000, test: 500`
 - [ ] **Step 5: Commit** `git commit -m "hinglish shop query generator"`
 
 ### Task 1.5: Onboarding CLI
@@ -352,10 +352,10 @@ def test_json_extract_requires_fields(...): ...        # fields=None → ValueEr
 
 - [ ] **Step 2: Run** → FAIL
 - [ ] **Step 3: Implement**
-- [ ] **Step 4: Run** → PASS; on Colab onboard all three:
-  - `bank_01` / SafeBank / classify / `/content/raw/bank_01`
+- [ ] **Step 4: Run** → PASS; on Kaggle onboard all three:
+  - `bank_01` / SafeBank / classify / `/kaggle/working/workspace/raw/bank_01`
   - `shop_02` / TrendKart / json_extract / `--fields` = `FIELDS` / `--instructions "The text is a shopping search query, possibly in Hinglish. Prices are in rupees."`
-  - `legal_03` / LexFirm / classify / `/content/raw/legal_03`
+  - `legal_03` / LexFirm / classify / `/kaggle/working/workspace/raw/legal_03`
   - all with `--save-key $TENANTTUNE_HOME/demo_keys.json`
   Expected: three `registered` tenants when listing the registry.
 - [ ] **Step 5: Commit** `git commit -m "onboarding cli"`
@@ -402,9 +402,9 @@ def test_prompt_equals_serving_prompt(tenant):
   - When `out_name` is unset: `registry.set_adapter`, `set_status("trained")`, `update_metrics({"training": stats})`. When set (experiments): registry untouched.
 - Settings (exact): `BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.float16)` when quantizing, else load in float16; `prepare_model_for_kbit_training` only when quantizing; `LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules=LORA_TARGETS, task_type="CAUSAL_LM")`; `SFTConfig(learning_rate=2e-4, num_train_epochs=epochs, per_device_train_batch_size=8, gradient_accumulation_steps=2, max_length=1024, fp16=True, logging_steps=20, save_strategy="no", completion_only_loss=True, seed=42)`. Peak memory = `torch.cuda.max_memory_allocated() // 2**20` after training.
 
-- [ ] **Step 1: Quick run on Colab** `!python -m tenanttune.training.train --tenant bank_01 --max-train 64 --epochs 1 --out-name smoke_bank`
+- [ ] **Step 1: Quick run on Kaggle** `!python -m tenanttune.training.train --tenant bank_01 --max-train 64 --epochs 1 --out-name smoke_bank`
   Expected: finishes in < 5 min; `adapters/smoke_bank/` contains `adapter_model.safetensors` (< 100 MB) and `adapter_config.json` with `"r": 16`; trainable params ≈ 1% of total.
-- [ ] **Step 2: Full runs** for `bank_01`, `shop_02`, `legal_03` (one Colab session each if needed; adapters are on Drive so a disconnect only loses the current tenant).
+- [ ] **Step 2: Full runs** for `bank_01`, `shop_02`, `legal_03` (one Kaggle session each if needed; run "Save workspace" after each tenant so a disconnect only loses the current tenant).
   Expected: registry shows all three `trained` with training metrics.
 - [ ] **Step 3: Delete** `adapters/smoke_bank/`
 - [ ] **Step 4: Commit** `git commit -m "qlora training script"`
@@ -413,7 +413,7 @@ def test_prompt_equals_serving_prompt(tenant):
 
 **Files:** none new (uses `train.py` flags)
 
-- [ ] **Step 1:** On Colab `!python -m tenanttune.training.train --tenant bank_01 --no-4bit --out-name bank_01_lora16`
+- [ ] **Step 1:** On Kaggle `!python -m tenanttune.training.train --tenant bank_01 --no-4bit --out-name bank_01_lora16`
   Expected: completes; `peak_gpu_mb` higher than the QLoRA run of `bank_01`.
 - [ ] **Step 2:** Keep both `train_stats.json` files; `report.py` (Task 3.2) reads them, and accuracy for both comes from Task 3.2.
 
@@ -477,7 +477,7 @@ def test_length_mismatch_raises(): ...
   - CLI: `python -m tenanttune.evaluation.evaluate --tenant ID [--adapter-path P] [--limit N]`
   - `python -m tenanttune.evaluation.report` → `results/summary.md` table: tenant | task | base primary | adapter primary | training time | peak GPU MB, plus a LoRA vs QLoRA table when `eval_bank_01_lora16.json` exists
 
-- [ ] **Step 1:** On Colab `--tenant bank_01 --limit 20` → prints both scores, file written, nothing crashes
+- [ ] **Step 1:** On Kaggle `--tenant bank_01 --limit 20` → prints both scores, file written, nothing crashes
 - [ ] **Step 2:** Full runs for the three tenants, then `--tenant bank_01 --adapter-path $TENANTTUNE_HOME/adapters/bank_01_lora16`
   Expected: each adapter's primary metric clearly above base; all three tenants `ready`.
 - [ ] **Step 3:** `!python -m tenanttune.evaluation.report` → `results/summary.md` exists with 3 rows + the LoRA vs QLoRA table
@@ -541,18 +541,18 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
 - [ ] **Step 2–4:** run → FAIL, implement, run → PASS
 - [ ] **Step 5: Commit** `git commit -m "vllm backend"`
 
-### Task 4.3: Serving on Colab
+### Task 4.3: Serving on Kaggle
 
 **Files:**
 - Create: `scripts/start_vllm.sh`, `scripts/start_gateway.sh`, `scripts/serve_check.py`
 
 **Interfaces:**
-- `start_vllm.sh` runs in the background with log `/content/vllm.log`:
+- `start_vllm.sh` runs in the background with log `/kaggle/working/vllm.log`:
   `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True vllm serve Qwen/Qwen2.5-1.5B-Instruct --dtype float16 --enable-lora --max-lora-rank 16 --max-loras 4 --max-cpu-loras 64 --max-model-len 1024 --gpu-memory-utilization 0.85 --port 8000`
 - `start_gateway.sh` runs `python -m tenanttune.gateway.app` in the background, then calls `/admin/sync`
 - `serve_check.py` reads `demo_keys.json`, sends 3 real inputs per tenant + one wrong key + one tenant-switch attempt, prints one `PASS`/`FAIL` line per check
 
-- [ ] **Step 1:** On Colab run both scripts; wait for `/health`
+- [ ] **Step 1:** On Kaggle run both scripts; wait for `/health`
 - [ ] **Step 2:** `!python scripts/serve_check.py`
   Expected: all `PASS`; each tenant's answers are in its own format (label / JSON / clause type); wrong key → 401; switch attempt → 422.
 - [ ] **Step 3: Commit** `git commit -m "serving scripts and serve check"`
@@ -604,7 +604,7 @@ def test_pick_tenants_skew():
 ```
 
 - [ ] **Step 2–4:** run → FAIL, implement, run → PASS
-- [ ] **Step 5:** On Colab (vLLM + gateway running): `!python -m tenanttune.bench.load_test --n-list 3,10,25,50`
+- [ ] **Step 5:** On Kaggle (vLLM + gateway running): `!python -m tenanttune.bench.load_test --n-list 3,10,25,50`
   Expected: 4 rows in `bench.csv`, `errors == 0` in every row, `bench.png` written.
 - [ ] **Step 6: Commit** `git commit -m "load test and scaling chart"`
 
@@ -623,7 +623,7 @@ def test_pick_tenants_skew():
 - Consumes: `VLLMBackend`, `build_messages`, `Registry`, `demo_keys.json`
 - Produces: `python -m tenanttune.demo.app` — dropdown of `ready` non-bench tenants, a text box, 3 example inputs per tenant, two outputs side by side: **base model** (called directly through `VLLMBackend.generate(..., adapter=None)` with the tenant's same prompt) and **company adapter** (called through the gateway with that tenant's key); launched with `share=True`.
 
-- [ ] **Step 1:** Implement; run on Colab; open the share link
+- [ ] **Step 1:** Implement; run on Kaggle; open the share link
   Expected: for each tenant, the base output is visibly wrong or rambling and the adapter output is the correct format.
 - [ ] **Step 2:** Record a 2–3 minute demo video (backup for interviews).
 - [ ] **Step 3: Commit** `git commit -m "gradio demo"`
@@ -633,7 +633,7 @@ def test_pick_tenants_skew():
 **Files:**
 - Create: `README.md`, `docs/architecture.excalidraw` (+ exported PNG)
 
-- [ ] **Step 1:** README sections, in order: problem and why LoRA; architecture (diagram); demo GIF/video link; results (`summary.md` table, LoRA vs QLoRA table, `bench.png` + table, memory math); how to run (Mac tests, Colab notebook sections); design decisions (PEFT over Unsloth, vLLM multi-LoRA, SQLite, server-chosen adapter, 4-bit train / fp16 serve); limitations (copied bench adapters, synthetic shop data, single GPU, Colab start-up time); how it scales further (Postgres registry, object storage for adapters, several vLLM servers with each tenant pinned to one server, autoscaling on queue length).
+- [ ] **Step 1:** README sections, in order: problem and why LoRA; architecture (diagram); demo GIF/video link; results (`summary.md` table, LoRA vs QLoRA table, `bench.png` + table, memory math); how to run (Mac tests, Kaggle notebook sections); design decisions (PEFT over Unsloth, vLLM multi-LoRA, SQLite, server-chosen adapter, 4-bit train / fp16 serve); limitations (copied bench adapters, synthetic shop data, single GPU, Kaggle start-up time); how it scales further (Postgres registry, object storage for adapters, several vLLM servers with each tenant pinned to one server, autoscaling on queue length).
 - [ ] **Step 2:** Final Excalidraw architecture diagram drawn from the system as actually built.
 - [ ] **Step 3:** Fresh-machine check: clone the repo into a new folder, `pip install -r requirements.txt`, `pytest -q` → all pass; every number in the README traced to a file in `results/`.
 - [ ] **Step 4: Commit** `git commit -m "readme and architecture"`
@@ -644,9 +644,9 @@ def test_pick_tenants_skew():
 
 | Phase | Done when |
 |---|---|
-| 0 | T4 confirmed, baseline outputs saved, GPU versions pinned |
+| 0 | T4 confirmed, workspace sync works, GPU versions pinned |
 | 1 | 3 tenants `registered`, data validated |
-| 2 | 3 adapters on Drive, tenants `trained`, LoRA vs QLoRA stats recorded |
+| 2 | 3 adapters in the workspace repo, tenants `trained`, LoRA vs QLoRA stats recorded |
 | 3 | `summary.md` shows adapter > base for all 3, tenants `ready` |
 | 4 | `serve_check.py` all PASS |
 | 5 | `bench.csv` with N = 3, 10, 25, 50 and 0 errors |
