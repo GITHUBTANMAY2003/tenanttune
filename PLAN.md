@@ -91,8 +91,10 @@ tenanttune/                      # repo root (on the Mac)
 │   │   ├── tenants.py           # make / remove benchmark tenants
 │   │   └── load_test.py         # traffic generator + metrics + chart
 │   └── demo/app.py              # Gradio side-by-side demo
-└── tests/                       # one test file per module above (CPU only)
+└── tests/                       # unit tests, CPU only
 ```
+
+The GPU scripts (`train.py`, `evaluate.py`, `report.py`) and the Kaggle-only scripts (`sync_workspace.py`, `serve_check.py`) have no unit tests; they are verified by real runs on Kaggle.
 
 ---
 
@@ -113,7 +115,7 @@ tenanttune/                      # repo root (on the Mac)
   - `validate_tenant_id(tenant_id: str) -> str` (returns it, or raises `ValueError`)
   - `data_dir(tenant_id) -> Path` = `home()/data/<id>`; `adapter_dir(tenant_id) -> Path` = `home()/adapters/<id>`; `registry_path() -> Path` = `home()/registry.db`; `results_dir() -> Path` = `home()/results` — all call `validate_tenant_id` where an id is passed and create the directory.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_home_uses_env(tmp_path, monkeypatch):
@@ -132,10 +134,10 @@ def test_validate_tenant_id_rejects_bad_ids(bad):
         config.validate_tenant_id(bad)
 ```
 
-- [ ] **Step 2: Run** `pytest tests/test_config.py -v` → FAIL (module not found)
-- [ ] **Step 3: Implement `tenanttune/config.py`** per the Interfaces block. `Makefile`: `test: pytest -q`. `.gitignore`: `workspace/`, `__pycache__/`, `.venv/`, `.pytest_cache/`.
-- [ ] **Step 4: Run** `pytest tests/test_config.py -v` → PASS
-- [ ] **Step 5: Commit** `git commit -m "project skeleton and config"`
+- [x] **Step 2: Run** `pytest tests/test_config.py -v` → FAIL (module not found)
+- [x] **Step 3: Implement `tenanttune/config.py`** per the Interfaces block. `Makefile`: `test: pytest -q`. `.gitignore`: `workspace/`, `__pycache__/`, `.venv/`, `.pytest_cache/`.
+- [x] **Step 4: Run** `pytest tests/test_config.py -v` → PASS
+- [x] **Step 5: Commit** `git commit -m "project skeleton and config"`
 
 ### Task 0.2: Kaggle runner and workspace sync
 
@@ -146,12 +148,12 @@ def test_validate_tenant_id_rejects_bad_ids(bad):
 - Consumes: `config.home()`, env vars `TENANTTUNE_WORKSPACE_REPO` and `HF_TOKEN`
 - Produces: notebook "Setup" section reused by every later phase; `python scripts/sync_workspace.py {pull,push}`, which syncs the whole `TENANTTUNE_HOME` folder with the private Hugging Face dataset repo
 
-- [ ] **Step 1: Pin GPU versions** — `requirements-gpu.lock` holds the exact versions of torch, transformers, peft, trl, bitsandbytes, accelerate, vllm, datasets and gradio.
-- [ ] **Step 2: Write `scripts/sync_workspace.py`** — `pull` downloads the repo into `TENANTTUNE_HOME` and succeeds when the repo is still empty; `push` uploads the folder. The token is never printed. `pull` overwrites local files with the repo's version, so push after every run that changes the workspace; `push` does not delete files from the repo.
-- [ ] **Step 3: Notebook "Setup" section** — cells, in order: `git clone https://github.com/GITHUBTANMAY2003/tenanttune.git /kaggle/working/tenanttune` (or `git pull` if it already exists); `%cd /kaggle/working/tenanttune`; `%env TENANTTUNE_HOME=/kaggle/working/workspace`, `%env TENANTTUNE_WORKSPACE_REPO=Tanmay010/tenanttune-workspace` and `%env CUDA_VISIBLE_DEVICES=0` (Kaggle's T4 option has two GPUs, we use one); read `HF_TOKEN` from Kaggle Secrets into the environment; `pip install -q -r requirements-gpu.lock -r requirements.txt`; print `torch.cuda.get_device_name(0)`; `python scripts/sync_workspace.py pull`. The last notebook section, "Save workspace", runs `python scripts/sync_workspace.py push`.
-- [ ] **Step 4: On the Mac** commit and `git push`; **on Kaggle** import the notebook, turn on the T4 GPU and Internet, add the `HF_TOKEN` secret, run the Setup section
+- [x] **Step 1: Pin GPU versions** — `requirements-gpu.lock` holds the exact versions of torch, transformers, peft, trl, bitsandbytes, accelerate, vllm, datasets and gradio.
+- [x] **Step 2: Write `scripts/sync_workspace.py`** — `pull` downloads the repo into `TENANTTUNE_HOME` and succeeds when the repo is still empty; `push` uploads the folder. The token is never printed. `pull` overwrites local files with the repo's version, so push after every run that changes the workspace; `push` does not delete files from the repo.
+- [x] **Step 3: Notebook "Setup" section** — cells, in order: `git clone https://github.com/GITHUBTANMAY2003/tenanttune.git /kaggle/working/tenanttune` (or `git pull` if it already exists); `%cd /kaggle/working/tenanttune`; `%env TENANTTUNE_HOME=/kaggle/working/workspace`, `%env TENANTTUNE_WORKSPACE_REPO=Tanmay010/tenanttune-workspace` and `%env CUDA_VISIBLE_DEVICES=0` (Kaggle's T4 option has two GPUs, we use one); read `HF_TOKEN` from Kaggle Secrets into the environment; `pip install -q -r requirements-gpu.lock -r requirements.txt`; print `torch.cuda.get_device_name(0)`; `python scripts/sync_workspace.py pull`. The "Save workspace" section after Phase 2 runs `python scripts/sync_workspace.py push`; Phases 3 and 5 end with their own push cell.
+- [x] **Step 4: On the Mac** commit and `git push`; **on Kaggle** import the notebook, turn on the T4 GPU and Internet, add the `HF_TOKEN` secret, run the Setup section
   Expected: device name contains `T4`; the pull finishes without an error, also when the repo is empty.
-- [ ] **Step 5: Commit** `git commit -m "kaggle runner and workspace sync"`
+- [x] **Step 5: Commit** `git commit -m "kaggle runner and workspace sync"`
 
 ---
 
@@ -173,7 +175,7 @@ def test_validate_tenant_id_rejects_bad_ids(bad):
   - `class Registry(db_path: Path)`: `add_tenant(tenant_id, name, task_type, task_config) -> str` (returns plaintext key once), `get(tenant_id) -> Tenant | None`, `get_by_api_key(api_key) -> Tenant | None`, `list(status: str | None = None) -> list[Tenant]`, `set_status(tenant_id, status) -> None`, `set_adapter(tenant_id, path: str) -> None`, `update_metrics(tenant_id, new: dict) -> None` (merges keys), `delete(tenant_id) -> None`
   - `task_type` ∈ `{"classify", "json_extract"}`; `task_config` stored as JSON text
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_add_and_get(reg):
@@ -195,10 +197,10 @@ def test_update_metrics_merges(reg): ...          # {"a":1} then {"b":2} → {"a
 def test_list_filter_and_delete(reg): ...         # list("ready") filters; delete removes; get → None
 ```
 
-- [ ] **Step 2: Run** `pytest tests/test_registry.py -v` → FAIL
-- [ ] **Step 3: Implement `Registry`** with the standard-library `sqlite3`; one table `tenants`; hash = `hashlib.sha256(key.encode()).hexdigest()` in an indexed column.
-- [ ] **Step 4: Run** → PASS
-- [ ] **Step 5: Commit** `git commit -m "tenant registry"`
+- [x] **Step 2: Run** `pytest tests/test_registry.py -v` → FAIL
+- [x] **Step 3: Implement `Registry`** with the standard-library `sqlite3`; one table `tenants`; hash = `hashlib.sha256(key.encode()).hexdigest()` in an indexed column.
+- [x] **Step 4: Run** → PASS
+- [x] **Step 5: Commit** `git commit -m "tenant registry"`
 
 ### Task 1.2: Standard data format and prompt templates
 
@@ -216,7 +218,7 @@ def test_list_filter_and_delete(reg): ...         # list("ready") filters; delet
   - json_extract: `"Extract these fields from the user's text: " + ", ".join(fields) + ". Reply with only a JSON object with exactly these keys. Use null for any field that is not mentioned."`
   - if `task_config` has `"instructions"`, append `"\n" + instructions` to the system text.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_validate_catches_problems():
@@ -243,10 +245,10 @@ def test_build_messages_classify():
 def test_build_messages_json_with_instructions(): ...  # fields listed in order; instructions appended after "\n"
 ```
 
-- [ ] **Step 2: Run** → FAIL
-- [ ] **Step 3: Implement both modules**
-- [ ] **Step 4: Run** → PASS
-- [ ] **Step 5: Commit** `git commit -m "standard data format and prompt templates"`
+- [x] **Step 2: Run** → FAIL
+- [x] **Step 3: Implement both modules**
+- [x] **Step 4: Run** → PASS
+- [x] **Step 5: Commit** `git commit -m "standard data format and prompt templates"`
 
 ### Task 1.3: Bank and legal data preparation
 
@@ -262,7 +264,7 @@ def test_build_messages_json_with_instructions(): ...  # fields listed in order;
   - CLIs: `python -m tenanttune.data.prepare_bank --out <dir>` and `python -m tenanttune.data.prepare_legal --out <dir>` write `train.jsonl` (3000 rows, stratified so every label appears) and `test.jsonl` (500 rows), sampled with seed 42 from the official train and test splits respectively, and print label count + row counts
   - Sources: Banking77 CSVs `https://raw.githubusercontent.com/PolyAI-LDN/task-specific-datasets/master/banking_data/train.csv` and `.../test.csv` (columns `text`, `category`; the Hugging Face copy is script-based and no longer loads); LEDGAR via `datasets.load_dataset("coastalcph/lex_glue", "ledgar")`
 
-- [ ] **Step 1: Write the failing tests** (pure functions, tiny fake rows, no downloads)
+- [x] **Step 1: Write the failing tests** (pure functions, tiny fake rows, no downloads)
 
 ```python
 def test_convert_bank():
@@ -277,11 +279,11 @@ def test_convert_ledgar_top_k_and_truncate():
     assert len(out) == 5 and max(len(r["input"]) for r in out) == 1500
 ```
 
-- [ ] **Step 2: Run** → FAIL
-- [ ] **Step 3: Implement** both modules (downloads only inside `main()`).
-- [ ] **Step 4: Run** → PASS; then on Kaggle: `!python -m tenanttune.data.prepare_bank --out /kaggle/working/workspace/raw/bank_01` and `...prepare_legal --out /kaggle/working/workspace/raw/legal_03`
+- [x] **Step 2: Run** → FAIL
+- [x] **Step 3: Implement** both modules (downloads only inside `main()`).
+- [x] **Step 4: Run** → PASS; then on Kaggle: `!python -m tenanttune.data.prepare_bank --out /kaggle/working/workspace/raw/bank_01` and `...prepare_legal --out /kaggle/working/workspace/raw/legal_03`
   Expected: bank prints `labels: 77, train: 3000, test: 500`; legal prints `labels: 10, train: 3000, test: 500` (if a top-10 class has too few test rows, the script prints the real test count — record it, do not pad).
-- [ ] **Step 5: Commit** `git commit -m "bank and legal data preparation"`
+- [x] **Step 5: Commit** `git commit -m "bank and legal data preparation"`
 
 ### Task 1.4: Hinglish shop query generator
 
@@ -297,7 +299,7 @@ def test_convert_ledgar_top_k_and_truncate():
   - CLI `python -m tenanttune.data.shop_generator --out <dir>` → `train.jsonl` = `generate(3000, seed=1)`, `test.jsonl` = `generate(600, seed=2)` with any input already in train removed, then first 500 kept
 - Vocabulary and templates are the implementer's call (aim for ≥ 15 categories, ≥ 10 colours, ≥ 8 brands, ≥ 6 occasions, ≥ 20 sentence templates, typos in ~10% of queries).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_deterministic(): assert generate(50, seed=1) == generate(50, seed=1)
@@ -315,10 +317,10 @@ def test_passes_validation():
     assert validate_examples(generate(100, seed=5), "json_extract", {"fields": FIELDS}) == []
 ```
 
-- [ ] **Step 2: Run** → FAIL
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Run** → PASS; on Kaggle `!python -m tenanttune.data.shop_generator --out /kaggle/working/workspace/raw/shop_02` → prints `train: 3000, test: 500`
-- [ ] **Step 5: Commit** `git commit -m "hinglish shop query generator"`
+- [x] **Step 2: Run** → FAIL
+- [x] **Step 3: Implement**
+- [x] **Step 4: Run** → PASS; on Kaggle `!python -m tenanttune.data.shop_generator --out /kaggle/working/workspace/raw/shop_02` → prints `train: 3000, test: 500`
+- [x] **Step 5: Commit** `git commit -m "hinglish shop query generator"`
 
 ### Task 1.5: Onboarding CLI
 
@@ -332,7 +334,7 @@ def test_passes_validation():
   - `onboard(registry: Registry, tenant_id: str, name: str, task_type: str, source_dir: Path, fields: list[str] | None = None, instructions: str | None = None) -> str` — reads `source_dir/train.jsonl` + `test.jsonl`; builds `task_config` (`classify`: `labels` = sorted unique train outputs; `json_extract`: `fields` required); validates both files; only if valid, copies them to `data_dir(tenant_id)` and registers; returns the API key. On any error: raises `ValueError` with all messages and leaves the registry and data dir untouched.
   - CLI: `python -m tenanttune.onboard --tenant-id ID --name NAME --task {classify,json_extract} --source DIR [--fields a,b] [--instructions TEXT] [--save-key FILE]`; `--save-key` merges `{tenant_id: key}` into a JSON file (used by the demo and benchmark).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_onboard_classify(reg, tmp_src):        # writes valid train/test into tmp_src
@@ -350,15 +352,15 @@ def test_test_label_not_in_train_rejected(...): ...   # test.jsonl label unseen 
 def test_json_extract_requires_fields(...): ...        # fields=None → ValueError
 ```
 
-- [ ] **Step 2: Run** → FAIL
-- [ ] **Step 3: Implement**
-- [ ] **Step 4: Run** → PASS; on Kaggle onboard all three:
+- [x] **Step 2: Run** → FAIL
+- [x] **Step 3: Implement**
+- [x] **Step 4: Run** → PASS; on Kaggle onboard all three:
   - `bank_01` / SafeBank / classify / `/kaggle/working/workspace/raw/bank_01`
   - `shop_02` / TrendKart / json_extract / `--fields` = `FIELDS` / `--instructions "The text is a shopping search query, possibly in Hinglish. Prices are in rupees."`
   - `legal_03` / LexFirm / classify / `/kaggle/working/workspace/raw/legal_03`
   - all with `--save-key $TENANTTUNE_HOME/demo_keys.json`
   Expected: three `registered` tenants when listing the registry.
-- [ ] **Step 5: Commit** `git commit -m "onboarding cli"`
+- [x] **Step 5: Commit** `git commit -m "onboarding cli"`
 
 ---
 
@@ -376,7 +378,7 @@ def test_json_extract_requires_fields(...): ...        # fields=None → ValueEr
 - Consumes: `templates.build_messages`, `Tenant`
 - Produces: `to_prompt_completion(rows: list[dict], tenant: Tenant) -> list[dict]`, each item `{"prompt": build_messages(...), "completion": [{"role": "assistant", "content": row["output"]}]}` (TRL conversational prompt–completion format, so loss is only on the completion).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_prompt_equals_serving_prompt(tenant):
@@ -385,8 +387,8 @@ def test_prompt_equals_serving_prompt(tenant):
     assert item["completion"] == [{"role": "assistant", "content": "a"}]
 ```
 
-- [ ] **Step 2–4:** run → FAIL, implement, run → PASS
-- [ ] **Step 5: Commit** `git commit -m "training dataset builder"`
+- [x] **Step 2–4:** run → FAIL, implement, run → PASS
+- [x] **Step 5: Commit** `git commit -m "training dataset builder"`
 
 ### Task 2.2: QLoRA training script
 
@@ -402,20 +404,20 @@ def test_prompt_equals_serving_prompt(tenant):
   - When `out_name` is unset: `registry.set_adapter`, `set_status("trained")`, `update_metrics({"training": stats})`. When set (experiments): registry untouched.
 - Settings (exact): `BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.float16)` when quantizing, else load in float16; `prepare_model_for_kbit_training` only when quantizing; `LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules=LORA_TARGETS, task_type="CAUSAL_LM")`; `SFTConfig(learning_rate=2e-4, num_train_epochs=epochs, per_device_train_batch_size=8, gradient_accumulation_steps=2, max_length=1024, fp16=True, logging_steps=20, save_strategy="no", completion_only_loss=True, seed=42)`. Peak memory = `torch.cuda.max_memory_allocated() // 2**20` after training.
 
-- [ ] **Step 1: Quick run on Kaggle** `!python -m tenanttune.training.train --tenant bank_01 --max-train 64 --epochs 1 --out-name smoke_bank`
+- [x] **Step 1: Quick run on Kaggle** `!python -m tenanttune.training.train --tenant bank_01 --max-train 64 --epochs 1 --out-name smoke_bank`
   Expected: finishes in < 5 min; `adapters/smoke_bank/` contains `adapter_model.safetensors` (< 100 MB) and `adapter_config.json` with `"r": 16`; trainable params ≈ 1% of total.
-- [ ] **Step 2: Full runs** for `bank_01`, `shop_02`, `legal_03` (one Kaggle session each if needed; run "Save workspace" after each tenant so a disconnect only loses the current tenant).
+- [x] **Step 2: Full runs** for `bank_01`, `shop_02`, `legal_03` (one Kaggle session each if needed; run "Save workspace" after each tenant so a disconnect only loses the current tenant).
   Expected: registry shows all three `trained` with training metrics.
 - [ ] **Step 3: Delete** `adapters/smoke_bank/`
-- [ ] **Step 4: Commit** `git commit -m "qlora training script"`
+- [x] **Step 4: Commit** `git commit -m "qlora training script"`
 
 ### Task 2.3: LoRA vs QLoRA experiment
 
 **Files:** none new (uses `train.py` flags)
 
-- [ ] **Step 1:** On Kaggle `!python -m tenanttune.training.train --tenant bank_01 --no-4bit --out-name bank_01_lora16`
+- [x] **Step 1:** On Kaggle `!python -m tenanttune.training.train --tenant bank_01 --no-4bit --out-name bank_01_lora16`
   Expected: completes; `peak_gpu_mb` higher than the QLoRA run of `bank_01`.
-- [ ] **Step 2:** Keep both `train_stats.json` files; `report.py` (Task 3.2) reads them, and accuracy for both comes from Task 3.2.
+- [x] **Step 2:** Keep both `train_stats.json` files; `report.py` (Task 3.2) reads them, and accuracy for both comes from Task 3.2.
 
 ---
 
@@ -439,7 +441,7 @@ def test_prompt_equals_serving_prompt(tenant):
   - `score(task_type, task_config, preds, golds) -> dict` — the above plus `"primary"` (accuracy or exact_match)
   - all raise `ValueError` if `len(preds) != len(golds)`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 @pytest.mark.parametrize("raw", ["Card Arrival.", " card_arrival ", "`card_arrival`", "card-arrival"])
@@ -460,8 +462,8 @@ def test_score_json_invalid_counts_wrong():
 def test_length_mismatch_raises(): ...
 ```
 
-- [ ] **Step 2–4:** run → FAIL, implement, run → PASS
-- [ ] **Step 5: Commit** `git commit -m "scoring"`
+- [x] **Step 2–4:** run → FAIL, implement, run → PASS
+- [x] **Step 5: Commit** `git commit -m "scoring"`
 
 ### Task 3.2: Evaluation script and results report
 
@@ -477,11 +479,11 @@ def test_length_mismatch_raises(): ...
   - CLI: `python -m tenanttune.evaluation.evaluate --tenant ID [--adapter-path P] [--limit N]`
   - `python -m tenanttune.evaluation.report` → `results/summary.md` table: tenant | task | base primary | adapter primary | training time | peak GPU MB, plus a LoRA vs QLoRA table when `eval_bank_01_lora16.json` exists
 
-- [ ] **Step 1:** On Kaggle `--tenant bank_01 --limit 20` → prints both scores, file written, nothing crashes
-- [ ] **Step 2:** Full runs for the three tenants, then `--tenant bank_01 --adapter-path $TENANTTUNE_HOME/adapters/bank_01_lora16`
+- [x] **Step 1:** On Kaggle `--tenant bank_01 --limit 20` → prints both scores, file written, nothing crashes
+- [x] **Step 2:** Full runs for the three tenants, then `--tenant bank_01 --adapter-path $TENANTTUNE_HOME/adapters/bank_01_lora16`
   Expected: each adapter's primary metric clearly above base; all three tenants `ready`.
-- [ ] **Step 3:** `!python -m tenanttune.evaluation.report` → `results/summary.md` exists with 3 rows + the LoRA vs QLoRA table
-- [ ] **Step 4: Commit** `git commit -m "evaluation and results report"`
+- [x] **Step 3:** `!python -m tenanttune.evaluation.report` → `results/summary.md` exists with 3 rows + the LoRA vs QLoRA table
+- [x] **Step 4: Commit** `git commit -m "evaluation and results report"`
 
 ---
 
@@ -506,7 +508,7 @@ def test_length_mismatch_raises(): ...
     - `GET /health` → `{"status": "ok"}`
   - adapter name used with the backend = `tenant_id`
 
-- [ ] **Step 1: Write the failing tests** (FastAPI `TestClient`, temp registry, `FakeBackend`)
+- [x] **Step 1: Write the failing tests** (FastAPI `TestClient`, temp registry, `FakeBackend`)
 
 ```python
 def test_predict_routes_to_own_adapter(client, keys):
@@ -524,8 +526,8 @@ def test_empty_and_too_long_input_422(client, keys): ...
 def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong token 401; right token → fake.loaded == ready ids
 ```
 
-- [ ] **Step 2–4:** run → FAIL, implement, run → PASS
-- [ ] **Step 5: Commit** `git commit -m "gateway with fake backend"`
+- [x] **Step 2–4:** run → FAIL, implement, run → PASS
+- [x] **Step 5: Commit** `git commit -m "gateway with fake backend"`
 
 ### Task 4.2: vLLM backend
 
@@ -539,9 +541,9 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
   - `load_adapter` → `POST {base_url}/v1/load_lora_adapter` with `{"lora_name": name, "lora_path": path}`; a 400 whose text contains `"already"` counts as success; other errors raise `RuntimeError`
   - module entry `python -m tenanttune.gateway.app` builds `create_app(Registry(registry_path()), VLLMBackend(os.environ.get("VLLM_URL", "http://127.0.0.1:8000")), os.environ["ADMIN_TOKEN"])` and runs uvicorn on port `9000`
 
-- [ ] **Step 1: Write the failing tests** with `httpx.MockTransport`: request JSON for adapter vs base (`model` field), content returned, load payload, "already loaded" accepted, 500 raises.
-- [ ] **Step 2–4:** run → FAIL, implement, run → PASS
-- [ ] **Step 5: Commit** `git commit -m "vllm backend"`
+- [x] **Step 1: Write the failing tests** with `httpx.MockTransport`: request JSON for adapter vs base (`model` field), content returned, load payload, "already loaded" accepted, 500 raises.
+- [x] **Step 2–4:** run → FAIL, implement, run → PASS
+- [x] **Step 5: Commit** `git commit -m "vllm backend"`
 
 ### Task 4.3: Serving on Kaggle
 
@@ -552,12 +554,16 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
 - `start_vllm.sh` runs in the background with log `/kaggle/working/vllm.log`:
   `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True vllm serve Qwen/Qwen2.5-1.5B-Instruct --dtype float16 --enable-lora --max-lora-rank 16 --max-loras 8 --max-cpu-loras 64 --max-model-len 1024 --gpu-memory-utilization 0.85 --host 127.0.0.1 --port 8000`
 - `start_gateway.sh` runs `python -m tenanttune.gateway.app` in the background, then calls `/admin/sync`
-- `serve_check.py` reads `demo_keys.json`, sends 3 real inputs per tenant + one wrong key + one tenant-switch attempt, prints one `PASS`/`FAIL` line per check
+- `serve_check.py` reads `demo_keys.json` and the test sets, prints 3 real test examples per tenant with the answer next to the expected one, then one `PASS`/`FAIL` line per check and exits with an error if any fails; API keys are never printed. A wrong answer is shown but is not a failure. Checks:
+  - once: a wrong key is rejected with 401
+  - per tenant: the 3 answers are in its own format (a known label, or JSON with exactly its fields)
+  - per tenant: answers come from its own adapter — searches the first 50 test examples for ones where another tenant's adapter, asked directly in vLLM, answers differently, and there the gateway's answer must equal the own adapter's answer; fails if no example tells two adapters apart
+  - per tenant: sending another tenant's id as `tenant_id`, `model` or `adapter` is rejected with 422
 
-- [ ] **Step 1:** On Kaggle run both scripts; wait for `/health`
-- [ ] **Step 2:** `!python scripts/serve_check.py`
-  Expected: all `PASS`; each tenant's answers are in its own format (label / JSON / clause type); wrong key → 401; switch attempt → 422.
-- [ ] **Step 3: Commit** `git commit -m "serving scripts and serve check"`
+- [x] **Step 1:** On Kaggle run both scripts; wait for `/health`
+- [x] **Step 2:** `!python scripts/serve_check.py`
+  Expected: `10 of 10 checks passed` for the three demo tenants.
+- [x] **Step 3: Commit** `git commit -m "serving scripts and serve check"`
 
 ---
 
@@ -582,9 +588,9 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
   - both functions raise `ValueError` for a registry inside the real workspace
   - CLI: `python -m tenanttune.bench.tenants --n 10` makes the tenants and writes their keys to `keys.json` in the benchmark workspace; `--remove` deletes the whole benchmark workspace
 
-- [ ] **Step 1: Write the failing tests** — n_total=10 with 3 fake ready sources → 7 bench tenants, ids `bench_001..bench_007`, adapter folders exist, sources untouched; calling again with n_total=5 leaves exactly 2 bench tenants; the real workspace is unchanged after making and removing; a registry inside the real workspace is refused.
-- [ ] **Step 2–4:** run → FAIL, implement, run → PASS
-- [ ] **Step 5: Commit** `git commit -m "benchmark tenants"`
+- [x] **Step 1: Write the failing tests** — n_total=10 with 3 fake ready sources → 7 bench tenants, ids `bench_001..bench_007`, adapter folders exist, sources untouched; calling again with n_total=5 leaves exactly 2 bench tenants; the real workspace is unchanged after making and removing; a registry inside the real workspace is refused.
+- [x] **Step 2–4:** run → FAIL, implement, run → PASS
+- [x] **Step 5: Commit** `git commit -m "benchmark tenants"`
 
 ### Task 5.2: Load test and chart
 
@@ -609,7 +615,7 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
     - `results/bench.json` — the same rows plus the settings and each real adapter's size on disk
     - `results/bench.png` — four panels against N: p50/p95 latency, throughput, cold/warm latency, memory. vLLM reserves GPU memory at startup, so `gpu_mb` is flat by design and cannot show what one adapter uses; the memory panel says so and shows the adapters' size on disk next to it
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 def test_pick_tenants_skew():
@@ -621,10 +627,10 @@ def test_pick_tenants_skew():
 
   Also test: every tenant is used and the task mix is the same for N = 3, 10, 25, 50; errors are counted; the cold request really hits an evicted adapter; results are replaced, not appended; servers and benchmark tenants are cleaned up after a failure at any stage.
 
-- [ ] **Step 2–4:** run → FAIL, implement, run → PASS
-- [ ] **Step 5:** On Kaggle (Phase 4 servers stopped): `!python -m tenanttune.bench.load_test --n-list 3,10,25,50`
+- [x] **Step 2–4:** run → FAIL, implement, run → PASS
+- [x] **Step 5:** On Kaggle (Phase 4 servers stopped): `!python -m tenanttune.bench.load_test --n-list 3,10,25,50`
   Expected: 4 rows in `bench.csv`, `errors == 0` in every row, `cold_ms` and `warm_ms` empty for N = 3, `bench.json` and `bench.png` written; then push the workspace.
-- [ ] **Step 6: Commit** `git commit -m "load test and scaling chart"`
+- [x] **Step 6: Commit** `git commit -m "load test and scaling chart"`
 
 ---
 
@@ -648,12 +654,12 @@ def test_pick_tenants_skew():
   - API keys stay on the server and never reach the page or the output. The notebook starts the demo without `ADMIN_TOKEN` and `HF_TOKEN`.
 - `gradio` is imported only when the page is built, so the tests run on the Mac without it.
 
-- [ ] **Step 1: Write the failing tests** — companies and scores loaded, saved example vs typed text, match and mismatch with evaluation, short error messages, 401 and 422 cases, no key in any output, new password printed once
-- [ ] **Step 2–4:** run → FAIL, implement, run → PASS
-- [ ] **Step 5:** On Kaggle run the Phase 6 cells and open the share link
+- [x] **Step 1: Write the failing tests** — companies and scores loaded, saved example vs typed text, match and mismatch with evaluation, short error messages, 401 and 422 cases, no key in any output, new password printed once
+- [x] **Step 2–4:** run → FAIL, implement, run → PASS
+- [x] **Step 5:** On Kaggle run the Phase 6 cells and open the share link
   Expected: the login is required; every saved example shows the recorded base answer next to the live adapter answer, and the live answer matches the evaluation; both isolation buttons show a rejection.
 - [ ] **Step 6:** Record a 2–3 minute demo video (backup for interviews).
-- [ ] **Step 7: Commit** `git commit -m "gradio demo"`
+- [x] **Step 7: Commit** `git commit -m "gradio demo"`
 
 ### Task 6.2: README and final architecture diagram
 
