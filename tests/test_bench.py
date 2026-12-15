@@ -1,10 +1,24 @@
+import asyncio
+import csv
 import json
+import os
+import re
+import signal
+import subprocess
 import sys
+import threading
+import time
+from collections import Counter
 
 import pytest
+import uvicorn
 
 from tenanttune import config
+from tenanttune.bench import load_test
 from tenanttune.bench import tenants as bench
+from tenanttune.data.format import write_jsonl
+from tenanttune.gateway.app import create_app
+from tenanttune.gateway.backend import BackendError, FakeBackend
 from tenanttune.registry import Registry
 
 TASKS = {
@@ -168,3 +182,259 @@ def test_cli_makes_and_removes(home, real, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "removed 7 benchmark tenants" in out and not any(key in out for key in keys.values())
     assert snapshot(home) == before
+
+
+class SlotBackend(FakeBackend):
+    def __init__(self, slots=load_test.MAX_LORAS, swap_seconds=0.03):
+        super().__init__()
+        self.slots = slots
+        self.swap_seconds = swap_seconds
+        self.active = []
+        self.calls = []
+        self.running = 0
+        self.most_running = 0
+        self.broken = set()
+
+    async def generate(self, messages, adapter, max_tokens):
+        cold = adapter not in self.active
+        self.calls.append((adapter, messages[-1]["content"], cold))
+        self.active = [a for a in self.active if a != adapter][-(self.slots - 1) :] + [adapter]
+        self.running += 1
+        self.most_running = max(self.most_running, self.running)
+        await asyncio.sleep(self.swap_seconds if cold else 0.001)
+        self.running -= 1
+        if adapter in self.broken:
+            raise BackendError("model server returned an error (status 500)")
+        return "a"
+
+
+@pytest.fixture
+def backend():
+    return SlotBackend()
+
+
+@pytest.fixture
+def serve(real, backend):
+    servers = []
+
+    def start(n):
+        registry = bench.open_bench_registry()
+        keys = bench.make_bench_tenants(registry, n)
+        app = create_app(registry, backend, "admin")
+        server = uvicorn.Server(uvicorn.Config(app, port=0, log_level="error"))
+        thread = threading.Thread(target=server.run)
+        thread.start()
+        servers.append((server, thread))
+        while not server.started:
+            time.sleep(0.01)
+        url = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+        assert load_test.sync(url, "admin") == n
+        return url, keys, load_test.load_inputs(registry, keys)
+
+    yield start
+    for server, thread in servers:
+        server.should_exit = True
+        thread.join()
+
+
+@pytest.fixture
+def examples(real):
+    for source in TASKS:
+        rows = [{"input": f"{source} question {i}", "output": "a"} for i in range(5)]
+        write_jsonl(config.data_dir(source) / "test.jsonl", rows)
+
+
+def source_of(tenant_id):
+    return tenant_id if tenant_id in TASKS else bench.SOURCES[(int(tenant_id[-3:]) - 1) % 3]
+
+
+def test_pick_tenants_skew():
+    ids = [f"t{i}" for i in range(10)]
+    picks = load_test.pick_tenants(ids, 10_000)
+    hot_share = sum(p in ids[:2] for p in picks) / len(picks)
+    assert 0.77 < hot_share < 0.83 and set(picks) == set(ids)
+    assert picks == load_test.pick_tenants(ids, 10_000)
+
+
+@pytest.mark.parametrize("n", [3, 10, 25, 50])
+def test_requests_cover_every_tenant_with_the_same_task_mix(n):
+    ids = [*bench.SOURCES, *(f"bench_{i:03d}" for i in range(1, n - 2))]
+    inputs = {i: [f"{source_of(i)} question {k}" for k in range(5)] for i in ids}
+    requests = load_test.build_requests(inputs, 400)
+    assert len(requests) == 400 and {tenant_id for tenant_id, _ in requests} == set(ids)
+    assert all(text in inputs[tenant_id] for tenant_id, text in requests)
+    assert set(Counter(source_of(tenant_id) for tenant_id, _ in requests).values()) == {133, 134}
+    three = {i: inputs[i] for i in bench.SOURCES}
+    assert Counter(text for _, text in requests) == Counter(text for _, text in load_test.build_requests(three, 400))
+
+
+def test_load_inputs_uses_real_examples_of_the_source(examples, registry):
+    keys = bench.make_bench_tenants(registry, 5)
+    inputs = load_test.load_inputs(registry, keys)
+    assert set(inputs) == set(keys)
+    assert inputs["bench_002"] == inputs["shop_02"] == [f"shop_02 question {i}" for i in range(5)]
+
+
+def test_run_load_test_against_gateway(examples, serve, backend):
+    url, keys, inputs = serve(10)
+    result = asyncio.run(load_test.run_load_test(url, keys, inputs, n_requests=60))
+    assert set(result) == {"p50_ms", "p95_ms", "rps", "errors"}
+    assert result["errors"] == 0 and result["rps"] > 0 and 0 < result["p50_ms"] <= result["p95_ms"]
+    assert len(backend.calls) == 60 and {call[0] for call in backend.calls} == set(keys)
+    assert 2 <= backend.most_running <= load_test.CONCURRENCY
+
+
+def test_run_load_test_counts_errors(examples, serve, backend):
+    url, keys, inputs = serve(3)
+    backend.broken = {"shop_02"}
+    result = asyncio.run(load_test.run_load_test(url, keys, inputs, n_requests=30))
+    assert result["errors"] == 10 and result["p50_ms"] > 0
+
+
+def test_run_load_test_with_gateway_down():
+    keys = {"bank_01": "k"}
+    result = asyncio.run(load_test.run_load_test("http://127.0.0.1:9", keys, {"bank_01": ["hi"]}, n_requests=5))
+    assert result == {"p50_ms": None, "p95_ms": None, "rps": 0.0, "errors": 5}
+
+
+def test_adapter_swap_times_a_really_evicted_adapter(examples, serve, backend, monkeypatch):
+    monkeypatch.setattr(load_test, "SWAP_ROUNDS", 3)
+    url, keys, inputs = serve(10)
+    cold, warm = load_test.measure_adapter_swap(url, keys, inputs)
+    target, text, _ = backend.calls[0]
+    target_calls = [call for call in backend.calls if call[0] == target]
+    assert target == "bench_007" and {call[1] for call in target_calls} == {text}
+    assert [call[2] for call in target_calls[1:]] == [True, False] * load_test.SWAP_ROUNDS
+    assert cold - warm > 15
+
+
+def test_adapter_swap_is_skipped_when_every_adapter_fits(examples, serve, backend):
+    url, keys, inputs = serve(load_test.MAX_LORAS)
+    assert load_test.measure_adapter_swap(url, keys, inputs) == (None, None) and backend.calls == []
+
+
+def test_max_loras_matches_start_script():
+    script = (load_test.SCRIPTS / "start_vllm.sh").read_text()
+    assert int(re.search(r"--max-loras (\d+)", script)[1]) == load_test.MAX_LORAS
+
+
+def test_gpu_memory_reads_only_the_gpu_in_use(monkeypatch):
+    commands = []
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(load_test.shutil, "which", lambda name: "/usr/bin/nvidia-smi")
+    monkeypatch.setattr(load_test.subprocess, "check_output", lambda cmd, text: commands.append(cmd) or "13120\n")
+    assert load_test.gpu_memory_mb() == 13120 and "--id=0" in commands[0]
+    monkeypatch.setattr(load_test.shutil, "which", lambda name: None)
+    assert load_test.gpu_memory_mb() is None
+
+
+ROWS = [
+    {"n_tenants": 3, "p50_ms": 200.0, "p95_ms": 400.0, "rps": 20.0, "errors": 0, "gpu_mb": 13000, "cold_ms": None, "warm_ms": None, "adapters_disk_mb": 222.0},
+    {"n_tenants": 10, "p50_ms": 210.0, "p95_ms": 450.0, "rps": 19.0, "errors": 0, "gpu_mb": 13010, "cold_ms": 90.0, "warm_ms": 60.0, "adapters_disk_mb": 740.0},
+]
+
+
+@pytest.mark.parametrize("gpu", [13000, None])
+def test_save_results(home, gpu):
+    rows = [{**row, "gpu_mb": gpu} for row in ROWS]
+    for _ in range(2):
+        load_test.save_results(rows, {"bank_01": 74.0})
+    saved = json.loads((home / "results" / "bench.json").read_text())
+    assert saved["runs"] == rows and saved["adapter_disk_mb"] == {"bank_01": 74.0}
+    with open(home / "results" / "bench.csv", newline="") as f:
+        table = list(csv.DictReader(f))
+    assert [row["n_tenants"] for row in table] == ["3", "10"] and table[0]["cold_ms"] == ""
+    assert (home / "results" / "bench.png").read_bytes().startswith(b"\x89PNG")
+
+
+@pytest.fixture
+def fake_servers(examples, monkeypatch, tmp_path):
+    events = []
+    monkeypatch.setenv("LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(load_test, "port_in_use", lambda port: False)
+    monkeypatch.setattr(load_test, "start_server", lambda script, env: events.append((script, env)))
+    monkeypatch.setattr(load_test, "stop_servers", lambda logs: events.append("stopped"))
+    monkeypatch.setattr(load_test, "measure", lambda registry, keys, token: {**ROWS[0], "n_tenants": len(keys)})
+    return events
+
+
+def test_benchmark_runs_every_count_and_cleans_up(home, fake_servers):
+    before = snapshot(home)
+    load_test.run_benchmark([10, 3, 10])
+    (vllm, _), (gateway, env), *rest = fake_servers
+    assert (vllm, gateway, rest) == ("start_vllm.sh", "start_gateway.sh", ["stopped"])
+    assert env["TENANTTUNE_HOME"] == str(home.with_name("workspace_bench")) and env["ADMIN_TOKEN"]
+    assert [run["n_tenants"] for run in json.loads((home / "results" / "bench.json").read_text())["runs"]] == [3, 10]
+    assert not bench.bench_home().exists()
+    after = snapshot(home)
+    assert {k: after.pop(f"results/bench.{k}") is not None for k in ("json", "csv", "png")} and after == before
+
+
+@pytest.mark.parametrize("stage", ["start_vllm.sh", "start_gateway.sh", "measure", "stop"])
+def test_benchmark_cleans_up_after_failure(home, fake_servers, monkeypatch, stage):
+    def fail(*args):
+        raise KeyboardInterrupt
+
+    def start(script, env):
+        fail() if script == stage else None
+
+    if stage == "measure":
+        monkeypatch.setattr(load_test, "measure", fail)
+    elif stage == "stop":
+        monkeypatch.setattr(load_test, "stop_servers", fail)
+    else:
+        monkeypatch.setattr(load_test, "start_server", start)
+    with pytest.raises(KeyboardInterrupt):
+        load_test.run_benchmark([3])
+    assert stage == "stop" or fake_servers[-1] == "stopped"
+    assert not bench.bench_home().exists()
+
+
+@pytest.mark.parametrize("error, message", [(KeyboardInterrupt(), "stopped"), (RuntimeError("boom"), "failed: boom")])
+def test_cli_reports_failures_without_a_traceback(monkeypatch, error, message):
+    def fail(counts):
+        raise error
+
+    previous = signal.getsignal(signal.SIGTERM)
+    monkeypatch.setattr(load_test, "run_benchmark", fail)
+    monkeypatch.setattr(sys, "argv", ["load_test"])
+    try:
+        with pytest.raises(SystemExit, match=message):
+            load_test.main()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def test_benchmark_leaves_running_servers_alone(home, fake_servers, monkeypatch):
+    monkeypatch.setattr(load_test, "port_in_use", lambda port: port == 8000)
+    with pytest.raises(RuntimeError, match="8000"):
+        load_test.run_benchmark([3])
+    assert fake_servers == [] and not bench.bench_home().exists()
+
+
+def test_start_and_stop_real_process(tmp_path, monkeypatch):
+    (tmp_path / "start.sh").write_text('nohup sleep 100 > /dev/null 2>&1 < /dev/null &\necho $! > "$LOG_DIR/vllm.pid"\n')
+    monkeypatch.setattr(load_test, "SCRIPTS", tmp_path)
+    load_test.start_server("start.sh", {**os.environ, "LOG_DIR": str(tmp_path)})
+    pid = int((tmp_path / "vllm.pid").read_text())
+    assert load_test.is_running(pid) and os.getpgid(pid) != os.getpgrp()
+    load_test.stop_servers(tmp_path)
+    assert not load_test.is_running(pid) and not (tmp_path / "vllm.pid").exists()
+    load_test.stop_servers(tmp_path)
+
+
+def test_stop_kills_a_server_that_ignores_the_first_signal(tmp_path, monkeypatch):
+    monkeypatch.setattr(load_test, "STOP_SECONDS", 1)
+    code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(1, flush=True); time.sleep(100)"
+    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, start_new_session=True)
+    process.stdout.readline()
+    (tmp_path / "vllm.pid").write_text(str(process.pid))
+    load_test.stop_servers(tmp_path)
+    assert process.wait(timeout=5) == -signal.SIGKILL
+
+
+def test_failed_start_script_raises(tmp_path, monkeypatch):
+    (tmp_path / "bad.sh").write_text("exit 1\n")
+    monkeypatch.setattr(load_test, "SCRIPTS", tmp_path)
+    with pytest.raises(RuntimeError, match="bad.sh"):
+        load_test.start_server("bad.sh", dict(os.environ))

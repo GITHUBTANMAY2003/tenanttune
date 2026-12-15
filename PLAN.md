@@ -594,10 +594,19 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
 
 **Interfaces:**
 - Produces:
-  - `pick_tenants(tenant_ids: list[str], n: int, hot_fraction: float = 0.2, hot_traffic: float = 0.8, seed: int = 42) -> list[str]` — the first `ceil(hot_fraction * len)` ids get `hot_traffic` of requests, the rest share the remainder
-  - `async run_load_test(gateway_url, keys: dict, inputs: dict[str, list[str]], n_requests=400, concurrency=8) -> dict` → `{"p50_ms", "p95_ms", "rps", "errors"}`
-  - `measure_cold_warm(gateway_url, key, text) -> tuple[float, float]` — first and second request latency for a rarely used tenant
-  - CLI `python -m tenanttune.bench.load_test --n-list 3,10,25,50` — for each N: make tenants, `/admin/sync`, warm-up 20 requests, load test, cold/warm, GPU memory from `nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits`; appends to `results/bench.csv` (`n_tenants,p50_ms,p95_ms,rps,errors,gpu_mb,cold_ms,warm_ms`) and draws `results/bench.png` (p50/p95 vs N)
+  - `pick_tenants(tenant_ids: list[str], n: int, hot_fraction: float = 0.2, hot_traffic: float = 0.8, seed: int = 42) -> list[str]` — the first `ceil(hot_fraction * len)` ids get `hot_traffic` of requests, the rest share the remainder; every id is picked at least once when there are enough requests
+  - `build_requests(inputs, n) -> list[tuple[str, str]]` — splits the requests equally over the three tasks and applies `pick_tenants` within each task, so the task mix and the questions are the same for every N
+  - `load_inputs(registry, keys) -> dict[str, list[str]]` — real test examples from the real workspace; a copy uses its source's examples
+  - `async run_load_test(gateway_url, keys: dict, inputs: dict[str, list[str]], n_requests=400, concurrency=8) -> dict` → `{"p50_ms", "p95_ms", "rps", "errors"}`; latency and throughput count only successful requests
+  - `measure_cold_warm(gateway_url, key, text) -> tuple[float, float]` — latency of two requests in a row with the same text
+  - `measure_adapter_swap(gateway_url, keys, inputs) -> tuple[float | None, float | None]` — cold and warm latency of one adapter: sends the text once so the prompt is already cached, then 10 rounds of requests to 8 other tenants (`--max-loras 8`, so the adapter is pushed off the GPU) followed by `measure_cold_warm`; returns the medians, or `None` for both when N ≤ 8 because every adapter fits on the GPU
+  - `gpu_memory_mb() -> int | None` — `nvidia-smi --id=<CUDA_VISIBLE_DEVICES> --query-gpu=memory.used --format=csv,noheader,nounits`, so only the GPU in use is counted; `None` without `nvidia-smi`
+  - `run_benchmark(counts: list[int]) -> list[dict]` — stops with an error if port 8000 or 9000 is in use; starts vLLM and the gateway with the Task 4.3 scripts, the gateway on the benchmark workspace, logs in `/kaggle/working/bench_logs`; for each N in ascending order: make tenants, `/admin/sync`, warm-up 20 requests, load test, GPU memory, cold/warm; at the end, also after an error or an interrupt, stops both servers and removes the benchmark workspace
+  - CLI `python -m tenanttune.bench.load_test --n-list 3,10,25,50` — runs `run_benchmark`; exits with an error if any request failed
+  - Results in the real workspace, replaced on each run:
+    - `results/bench.csv` (`n_tenants,p50_ms,p95_ms,rps,errors,gpu_mb,cold_ms,warm_ms,adapters_disk_mb`)
+    - `results/bench.json` — the same rows plus the settings and each real adapter's size on disk
+    - `results/bench.png` — four panels against N: p50/p95 latency, throughput, cold/warm latency, memory. vLLM reserves GPU memory at startup, so `gpu_mb` is flat by design and cannot show what one adapter uses; the memory panel says so and shows the adapters' size on disk next to it
 
 - [ ] **Step 1: Write the failing test**
 
@@ -609,9 +618,11 @@ def test_pick_tenants_skew():
     assert 0.77 < hot_share < 0.83 and set(picks) == set(ids)
 ```
 
+  Also test: every tenant is used and the task mix is the same for N = 3, 10, 25, 50; errors are counted; the cold request really hits an evicted adapter; results are replaced, not appended; servers and benchmark tenants are cleaned up after a failure at any stage.
+
 - [ ] **Step 2–4:** run → FAIL, implement, run → PASS
-- [ ] **Step 5:** On Kaggle (vLLM + gateway running): `!python -m tenanttune.bench.load_test --n-list 3,10,25,50`
-  Expected: 4 rows in `bench.csv`, `errors == 0` in every row, `bench.png` written.
+- [ ] **Step 5:** On Kaggle (Phase 4 servers stopped): `!python -m tenanttune.bench.load_test --n-list 3,10,25,50`
+  Expected: 4 rows in `bench.csv`, `errors == 0` in every row, `cold_ms` and `warm_ms` empty for N = 3, `bench.json` and `bench.png` written; then push the workspace.
 - [ ] **Step 6: Commit** `git commit -m "load test and scaling chart"`
 
 ---
