@@ -70,7 +70,7 @@ def create_app(registry: Registry, backend: Backend, admin_token: str) -> FastAP
 
 
 def main():
-    backend = VLLMBackend(os.environ.get("VLLM_URL", "http://localhost:8000"))
+    backend = VLLMBackend(os.environ.get("VLLM_URL", "http://127.0.0.1:8000"))
     app = create_app(Registry(registry_path()), backend, os.environ["ADMIN_TOKEN"])
     uvicorn.run(app, port=9000)
 

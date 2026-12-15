@@ -537,7 +537,7 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
 - Produces: `VLLMBackend(base_url: str, client: httpx.AsyncClient | None = None)`:
   - `generate` → `POST {base_url}/v1/chat/completions` with `{"model": adapter or BASE_MODEL, "messages": ..., "temperature": 0, "repetition_penalty": 1.0, "max_tokens": max_tokens}` (the penalty is sent explicitly because the server would otherwise apply the 1.1 from Qwen's `generation_config.json`, while Task 3.2 evaluates with 1.0); returns `choices[0].message.content`
   - `load_adapter` → `POST {base_url}/v1/load_lora_adapter` with `{"lora_name": name, "lora_path": path}`; a 400 whose text contains `"already"` counts as success; other errors raise `RuntimeError`
-  - module entry `python -m tenanttune.gateway.app` builds `create_app(Registry(registry_path()), VLLMBackend(os.environ.get("VLLM_URL", "http://localhost:8000")), os.environ["ADMIN_TOKEN"])` and runs uvicorn on port `9000`
+  - module entry `python -m tenanttune.gateway.app` builds `create_app(Registry(registry_path()), VLLMBackend(os.environ.get("VLLM_URL", "http://127.0.0.1:8000")), os.environ["ADMIN_TOKEN"])` and runs uvicorn on port `9000`
 
 - [ ] **Step 1: Write the failing tests** with `httpx.MockTransport`: request JSON for adapter vs base (`model` field), content returned, load payload, "already loaded" accepted, 500 raises.
 - [ ] **Step 2–4:** run → FAIL, implement, run → PASS
@@ -550,7 +550,7 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
 
 **Interfaces:**
 - `start_vllm.sh` runs in the background with log `/kaggle/working/vllm.log`:
-  `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True vllm serve Qwen/Qwen2.5-1.5B-Instruct --dtype float16 --enable-lora --max-lora-rank 16 --max-loras 4 --max-cpu-loras 64 --max-model-len 1024 --gpu-memory-utilization 0.85 --port 8000`
+  `VLLM_ALLOW_RUNTIME_LORA_UPDATING=True vllm serve Qwen/Qwen2.5-1.5B-Instruct --dtype float16 --enable-lora --max-lora-rank 16 --max-loras 4 --max-cpu-loras 64 --max-model-len 1024 --gpu-memory-utilization 0.85 --host 127.0.0.1 --port 8000`
 - `start_gateway.sh` runs `python -m tenanttune.gateway.app` in the background, then calls `/admin/sync`
 - `serve_check.py` reads `demo_keys.json`, sends 3 real inputs per tenant + one wrong key + one tenant-switch attempt, prints one `PASS`/`FAIL` line per check
 

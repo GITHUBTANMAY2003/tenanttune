@@ -177,4 +177,4 @@ def test_main_runs_gateway_on_port_9000(tmp_path, monkeypatch, url):
     gateway.main()
     (registry, backend, token), kwargs = calls[0]
     assert registry.db_path == tmp_path / "registry.db" and token == "admin" and kwargs == {"port": 9000}
-    assert isinstance(backend, VLLMBackend) and backend.base_url == (url or "http://localhost:8000")
+    assert isinstance(backend, VLLMBackend) and backend.base_url == (url or "http://127.0.0.1:8000")
