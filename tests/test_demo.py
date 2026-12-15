@@ -139,7 +139,15 @@ def test_typed_question_shows_only_the_live_answer(client, companies):
     for text in ("my own question", "question 7"):
         answer = demo.answer(client, companies["SafeBank"], text)
         assert answer.live == f"bank_01|{text}"
-        assert answer.base == answer.correct == demo.EXAMPLES_ONLY and answer.match == ""
+        assert answer.base == (
+            "Not run for typed questions. For security, a client can never choose the model: live requests always go"
+            " through this company's adapter. Base answers exist only for saved test examples, recorded during evaluation."
+        )
+        assert answer.correct == (
+            "No correct answer to compare: your text is not from the test set, so it has no label."
+            " Judge the adapter's answer yourself."
+        )
+        assert answer.match == ""
 
 
 @pytest.mark.parametrize("text", ["", "   ", "x" * (config.MAX_INPUT_CHARS + 1)])

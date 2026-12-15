@@ -15,7 +15,14 @@ LABEL_LENGTH = 120
 USER = "demo"
 METRICS = {"classify": "accuracy", "json_extract": "exact match"}
 
-EXAMPLES_ONLY = "Only available for the saved examples"
+BASE_NOT_RUN = (
+    "Not run for typed questions. For security, a client can never choose the model: live requests always go"
+    " through this company's adapter. Base answers exist only for saved test examples, recorded during evaluation."
+)
+NO_LABEL = (
+    "No correct answer to compare: your text is not from the test set, so it has no label."
+    " Judge the adapter's answer yourself."
+)
 MATCHES = "Matches the adapter answer recorded in evaluation"
 GATEWAY_DOWN = "The gateway did not answer, try again"
 TEXT_LENGTH = f"Type between 1 and {config.MAX_INPUT_CHARS} characters"
@@ -78,8 +85,8 @@ def answer(client: httpx.Client, company: Company, text: str) -> Answer:
     if not text.strip() or len(text) > config.MAX_INPUT_CHARS:
         return Answer(status=TEXT_LENGTH)
     example = next((example for example in company.examples if example["input"] == text), None)
-    base = example["base_pred"] if example else EXAMPLES_ONLY
-    correct = example["gold"] if example else EXAMPLES_ONLY
+    base = example["base_pred"] if example else BASE_NOT_RUN
+    correct = example["gold"] if example else NO_LABEL
     try:
         code, reply = call_gateway(client, company.key, {"input": text})
     except httpx.HTTPError:
