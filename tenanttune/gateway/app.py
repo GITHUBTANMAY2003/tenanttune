@@ -1,13 +1,16 @@
+import os
 import secrets
 import time
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+import uvicorn
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
-from tenanttune.config import MAX_INPUT_CHARS, MAX_NEW_TOKENS
-from tenanttune.gateway.backend import Backend
+from tenanttune.config import MAX_INPUT_CHARS, MAX_NEW_TOKENS, registry_path
+from tenanttune.gateway.backend import Backend, BackendError, VLLMBackend
 from tenanttune.registry import Registry, Tenant
 from tenanttune.templates import build_messages
 
@@ -35,6 +38,10 @@ def create_app(registry: Registry, backend: Backend, admin_token: str) -> FastAP
         if not secrets.compare_digest(x_admin_token.encode(), admin_token.encode()):
             raise HTTPException(401, "missing or invalid admin token")
 
+    @app.exception_handler(BackendError)
+    async def backend_error(request: Request, error: BackendError) -> JSONResponse:
+        return JSONResponse({"detail": str(error)}, status_code=502)
+
     @app.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
@@ -60,3 +67,13 @@ def create_app(registry: Registry, backend: Backend, admin_token: str) -> FastAP
         return {"loaded": [tenant.tenant_id for tenant in new]}
 
     return app
+
+
+def main():
+    backend = VLLMBackend(os.environ.get("VLLM_URL", "http://localhost:8000"))
+    app = create_app(Registry(registry_path()), backend, os.environ["ADMIN_TOKEN"])
+    uvicorn.run(app, port=9000)
+
+
+if __name__ == "__main__":
+    main()

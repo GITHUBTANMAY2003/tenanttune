@@ -535,7 +535,7 @@ def test_admin_sync_requires_token_and_loads_ready(client, fake): ...   # wrong 
 
 **Interfaces:**
 - Produces: `VLLMBackend(base_url: str, client: httpx.AsyncClient | None = None)`:
-  - `generate` → `POST {base_url}/v1/chat/completions` with `{"model": adapter or BASE_MODEL, "messages": ..., "temperature": 0, "max_tokens": max_tokens}`; returns `choices[0].message.content`
+  - `generate` → `POST {base_url}/v1/chat/completions` with `{"model": adapter or BASE_MODEL, "messages": ..., "temperature": 0, "repetition_penalty": 1.0, "max_tokens": max_tokens}` (the penalty is sent explicitly because the server would otherwise apply the 1.1 from Qwen's `generation_config.json`, while Task 3.2 evaluates with 1.0); returns `choices[0].message.content`
   - `load_adapter` → `POST {base_url}/v1/load_lora_adapter` with `{"lora_name": name, "lora_path": path}`; a 400 whose text contains `"already"` counts as success; other errors raise `RuntimeError`
   - module entry `python -m tenanttune.gateway.app` builds `create_app(Registry(registry_path()), VLLMBackend(os.environ.get("VLLM_URL", "http://localhost:8000")), os.environ["ADMIN_TOKEN"])` and runs uvicorn on port `9000`
 
@@ -636,7 +636,7 @@ def test_pick_tenants_skew():
 - Create: `README.md`, `docs/architecture.excalidraw` (+ exported PNG)
 
 - [ ] **Step 1:** README sections, in order: problem and why LoRA; architecture (diagram); demo GIF/video link; results (`summary.md` table, LoRA vs QLoRA table, `bench.png` + table, memory math); how to run (Mac tests, Kaggle notebook sections); design decisions (PEFT over Unsloth, vLLM multi-LoRA, SQLite, server-chosen adapter, 4-bit train / fp16 serve); limitations (copied bench adapters, synthetic shop data, single GPU, Kaggle start-up time); how it scales further (Postgres registry, object storage for adapters, several vLLM servers with each tenant pinned to one server, autoscaling on queue length).
-  Known limitation: a retrained tenant keeps serving its old adapter until vLLM and the gateway are restarted.
+  Known limitation: a retrained tenant keeps serving its old adapter until vLLM and the gateway are restarted. If only vLLM restarts, the gateway must be restarted too, so it syncs the adapters again.
 - [ ] **Step 2:** Final Excalidraw architecture diagram drawn from the system as actually built.
 - [ ] **Step 3:** Fresh-machine check: clone the repo into a new folder, `pip install -r requirements.txt`, `pytest -q` → all pass; every number in the README traced to a file in `results/`.
 - [ ] **Step 4: Commit** `git commit -m "readme and architecture"`
