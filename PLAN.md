@@ -636,15 +636,24 @@ def test_pick_tenants_skew():
 
 **Files:**
 - Create: `tenanttune/demo/__init__.py`, `tenanttune/demo/app.py`
+- Test: `tests/test_demo.py`
 
 **Interfaces:**
-- Consumes: `VLLMBackend`, `build_messages`, `Registry`, `demo_keys.json`
-- Produces: `python -m tenanttune.demo.app` — dropdown of `ready` non-bench tenants, a text box, 3 example inputs per tenant, two outputs side by side: **base model** (called directly through `VLLMBackend.generate(..., adapter=None)` with the tenant's same prompt) and **company adapter** (called through the gateway with that tenant's key); launched with `share=True`.
+- Consumes: the gateway's `POST /v1/predict`, `Registry` (names and status only), `demo_keys.json`, `results/eval_<tenant_id>.json`
+- The demo is a normal gateway client: it never calls vLLM and never chooses an adapter.
+- Produces: `python -m tenanttune.demo.app` — needs the gateway running, then opens a page with two tabs:
+  - **Ask a company** — dropdown of the `ready` companies in `demo_keys.json`, their base and adapter scores on the full test set, the first 3 saved evaluation examples, a text box, and three outputs side by side: **Base model (recorded in evaluation)**, **Company adapter (live, through the gateway)** and **Correct answer**. For a saved example it also shows whether the live answer equals the adapter answer recorded in evaluation, which proves serving matches evaluation. Typed text gets only the live adapter answer. The status line shows the latency or a short error.
+  - **Tenant isolation** — one button sends a wrong key (401), one sends the first company's key while asking for another company (422); both show the gateway's real reply.
+  - Launched with `share=True` behind Gradio's login: username `demo`, a new random password at each start, printed once with the link. Without a share link the demo stops.
+  - API keys stay on the server and never reach the page or the output. The notebook starts the demo without `ADMIN_TOKEN` and `HF_TOKEN`.
+- `gradio` is imported only when the page is built, so the tests run on the Mac without it.
 
-- [ ] **Step 1:** Implement; run on Kaggle; open the share link
-  Expected: for each tenant, the base output is visibly wrong or rambling and the adapter output is the correct format.
-- [ ] **Step 2:** Record a 2–3 minute demo video (backup for interviews).
-- [ ] **Step 3: Commit** `git commit -m "gradio demo"`
+- [ ] **Step 1: Write the failing tests** — companies and scores loaded, saved example vs typed text, match and mismatch with evaluation, short error messages, 401 and 422 cases, no key in any output, new password printed once
+- [ ] **Step 2–4:** run → FAIL, implement, run → PASS
+- [ ] **Step 5:** On Kaggle run the Phase 6 cells and open the share link
+  Expected: the login is required; every saved example shows the recorded base answer next to the live adapter answer, and the live answer matches the evaluation; both isolation buttons show a rejection.
+- [ ] **Step 6:** Record a 2–3 minute demo video (backup for interviews).
+- [ ] **Step 7: Commit** `git commit -m "gradio demo"`
 
 ### Task 6.2: README and final architecture diagram
 
